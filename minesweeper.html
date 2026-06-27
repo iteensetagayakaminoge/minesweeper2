@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>マインスイーパ</title>
+
+<!-- エラーを画面に出す仕掛け（スマホでもコンソール無しで原因が読める） -->
+<script>
+window.addEventListener("error", function(e){
+  var box = document.getElementById("errbox");
+  if(!box) return;
+  box.style.display = "block";
+  var msg = e.message || "（詳細不明）";
+  if(e.filename) msg += "  @ " + e.filename + ":" + (e.lineno||"?");
+  box.textContent += "■ " + msg + "\n";
+});
+window.addEventListener("unhandledrejection", function(e){
+  var box = document.getElementById("errbox");
+  if(!box) return;
+  box.style.display = "block";
+  box.textContent += "■ " + (e.reason && e.reason.message ? e.reason.message : e.reason) + "\n";
+});
+</script>
+
+<!-- Brython 本体（ブラウザ側でPythonを動かす）。版を固定し、crossoriginでエラー詳細を読めるようにする -->
+<script src="https://cdn.jsdelivr.net/npm/brython@3.14.3/brython.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/brython@3.14.3/brython_stdlib.js" crossorigin="anonymous"></script>
+
+<!-- 子ども向けの丸ゴシック（日本語対応） -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap" rel="stylesheet">
+
+<style>
+  :root{
+    --page:#eaeef4;
+    --panel:#ffffff;
+    --cell:#c8d3e0;
+    --cell-edge-light:#e7eef6;
+    --cell-edge-dark:#9fb0c4;
+    --cell-open:#f3f5f8;
+    --line:#d4dbe5;
+    --ink:#28313f;
+    --ink-soft:#6b7889;
+    --face:#ffd24d;
+    --face-edge:#e9b21f;
+    --flagbg:#fff3d6;
+    --win:#2e9e6b;
+    --lose:#e0524d;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ margin:0; height:100%; }
+  body{
+    background:var(--page);
+    color:var(--ink);
+    font-family:"M PLUS Rounded 1c", system-ui, sans-serif;
+    display:flex; flex-direction:column; align-items:center;
+    justify-content:flex-start;
+    padding:18px 12px 32px;
+    min-height:100%;
+  }
+  h1{
+    font-size:clamp(20px,5.5vw,26px);
+    font-weight:800; letter-spacing:.04em;
+    margin:6px 0 14px; color:var(--ink);
+  }
+
+  .panel{
+    background:var(--panel);
+    border-radius:18px;
+    padding:14px;
+    box-shadow:0 10px 30px rgba(40,49,63,.12), 0 2px 6px rgba(40,49,63,.06);
+    width:min(94vw, 460px);
+  }
+
+  /* 上部バー：残り地雷数 ・ 顔（状態＆リスタート） */
+  .hud{
+    display:flex; align-items:center; justify-content:space-between;
+    margin-bottom:12px; gap:10px;
+  }
+  .counter{
+    font-weight:800; font-size:18px;
+    background:var(--ink); color:#fff;
+    padding:6px 12px; border-radius:10px;
+    min-width:64px; text-align:center;
+    font-variant-numeric:tabular-nums;
+  }
+  .counter .pin{ opacity:.8; margin-right:4px; }
+
+  /* シグネチャ：状態を表す顔ボタン。押すとリスタート */
+  #face{
+    width:52px; height:52px; border-radius:50%;
+    border:none; cursor:pointer;
+    background:radial-gradient(circle at 38% 32%, #ffe27a, var(--face) 60%);
+    box-shadow:0 3px 0 var(--face-edge), 0 6px 12px rgba(233,178,31,.35);
+    font-size:28px; line-height:1; padding:0;
+    display:flex; align-items:center; justify-content:center;
+    transition:transform .06s ease, box-shadow .06s ease;
+    user-select:none;
+  }
+  #face:active{ transform:translateY(2px); box-shadow:0 1px 0 var(--face-edge), 0 3px 8px rgba(233,178,31,.3); }
+
+  #grid{
+    display:grid;
+    gap:4px;
+    width:100%;
+  }
+  .cell{
+    aspect-ratio:1 / 1;
+    border:none; padding:0; margin:0;
+    border-radius:5px;
+    background:var(--cell);
+    box-shadow:inset 2px 2px 0 var(--cell-edge-light), inset -2px -2px 0 var(--cell-edge-dark);
+    font-family:inherit; font-weight:800;
+    font-size:clamp(15px, 4.6vw, 22px);
+    color:var(--ink);
+    display:flex; align-items:center; justify-content:center;
+    cursor:pointer;
+    /* スマホで長押しメニューや文字選択・拡大を抑止 */
+    user-select:none; -webkit-user-select:none;
+    -webkit-touch-callout:none;
+    touch-action:manipulation;
+  }
+  .cell.open{
+    background:var(--cell-open);
+    box-shadow:inset 0 0 0 1px var(--line);
+    cursor:default;
+  }
+  .cell.flag{ background:var(--flagbg); }
+  .cell.mine{ background:var(--lose); }   /* 踏んだ地雷 */
+
+  #status{
+    text-align:center; margin-top:12px; min-height:22px;
+    font-weight:700; font-size:15px; color:var(--ink-soft);
+  }
+  #status.win{ color:var(--win); }
+  #status.lose{ color:var(--lose); }
+
+  .hint{
+    margin-top:16px; text-align:center;
+    font-size:13px; color:var(--ink-soft); line-height:1.7;
+    max-width:460px;
+  }
+</style>
+</head>
+<body onload="brython({debug:1})">
+
+  <pre id="errbox" style="display:none; white-space:pre-wrap; color:#b00020;
+       background:#fff0f0; border:1px solid #f3c2c2; border-radius:10px;
+       padding:10px 12px; margin:0 0 14px; max-width:460px; width:94vw;
+       font-size:12px; line-height:1.6;"></pre>
+
+  <h1>マインスイーパ</h1>
+
+  <div class="panel">
+    <div class="hud">
+      <div class="counter"><span class="pin">🚩</span><span id="counter">0</span></div>
+      <button id="face" type="button">😀</button>
+      <div class="counter" style="visibility:hidden">spacer</div>
+    </div>
+    <div id="grid"></div>
+    <div id="status">タップで開く・長押しで旗</div>
+  </div>
+
+  <p class="hint">
+    タップ＝開く ／ 長押し（PCは右クリック）＝🚩旗<br>
+    顔を押すともう一度あそべます
+  </p>
+
+<script type="text/python">
+import random
+from browser import document, html, timer
+
+# --- 設定 -------------------------------------------------------------
+SIZE = 10        # 盤の一辺
+MINES = 10       # 地雷の数
+LONG_PRESS_MS = 350
+
+# 数字の色（情報を持つ色なので原作・本家の慣習に合わせる）
+NUM_COLORS = {1:"#1565c0", 2:"#2e7d32", 3:"#d32f2f", 4:"#4527a0",
+              5:"#8e0000", 6:"#00838f", 7:"#37474f", 8:"#757575"}
+
+
+class Minesweeper:
+    def __init__(self, size=SIZE, mines=MINES):
+        self.size = size
+        self.mines = mines
+        # ▼ ここから盤の状態（原作と同じ構造）
+        self.board = [[0 for _ in range(size)] for _ in range(size)]
+        self.cells = [[None for _ in range(size)] for _ in range(size)]
+        self.revealed = [[False for _ in range(size)] for _ in range(size)]
+        self.flagged = [[False for _ in range(size)] for _ in range(size)]
+        # ▲
+        self.revealed_count = 0
+        self.flag_count = 0
+        self.over = False
+        self._press_timer = None
+        self._long_fired = False
+        self._touch_used = False
+
+        self.setup_mines()
+        self.build_ui()
+        self.update_counter()
+
+    # === ① 地雷配置：原作のロジックをそのまま流用 =====================
+    def setup_mines(self):
+        placed = 0
+        while placed < self.mines:
+            r, c = random.randint(0, self.size-1), random.randint(0, self.size-1)
+            if self.board[r][c] != -1:
+                self.board[r][c] = -1
+                placed += 1
+                for dr in [-1, 0, 1]:
+                    for dc in [-1, 0, 1]:
+                        nr, nc = r + dr, c + dc
+                        if 0 <= nr < self.size and 0 <= nc < self.size and self.board[nr][nc] != -1:
+                            self.board[nr][nc] += 1
+
+    # === ② UI構築：tkinterのButton配置 → DOMのdiv配置に置き換え ========
+    def build_ui(self):
+        grid = document["grid"]
+        grid.clear()
+        grid.style.gridTemplateColumns = "repeat(%d, 1fr)" % self.size
+        for r in range(self.size):
+            for c in range(self.size):
+                cell = html.DIV(Class="cell")
+                # PC：左クリックで開く / 右クリックで旗
+                cell.bind("click", (lambda r, c: lambda ev: self.on_click(ev, r, c))(r, c))
+                cell.bind("contextmenu", (lambda r, c: lambda ev: self.on_context(ev, r, c))(r, c))
+                # スマホ：タップ＝開く / 長押し＝旗
+                cell.bind("touchstart", (lambda r, c: lambda ev: self.on_touch_start(ev, r, c))(r, c))
+                cell.bind("touchend", (lambda r, c: lambda ev: self.on_touch_end(ev, r, c))(r, c))
+                cell.bind("touchmove", lambda ev: self.cancel_press())
+                grid <= cell
+                self.cells[r][c] = cell
+
+    # === ③ マスを開く：flood fill も原作の再帰をそのまま流用 ===========
+    def reveal(self, r, c):
+        if self.over: return
+        if self.revealed[r][c]: return
+        if self.flagged[r][c]: return
+        self.revealed[r][c] = True
+        cell = self.cells[r][c]
+        cell.classList.add("open")
+
+        if self.board[r][c] == -1:
+            cell.text = "💣"
+            cell.classList.add("mine")
+            self.game_over(False)
+            return
+
+        self.revealed_count += 1
+        val = self.board[r][c]
+        if val > 0:
+            cell.text = str(val)
+            cell.style.color = NUM_COLORS.get(val, "#000")
+        else:
+            cell.text = ""
+            # 0なら周囲8マスを連鎖的に開く（原作と同じ再帰）
+            for dr in [-1, 0, 1]:
+                for dc in [-1, 0, 1]:
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < self.size and 0 <= nc < self.size:
+                        self.reveal(nr, nc)
+
+        # ▼ 原作には無かった「勝利判定」を追加（地雷以外を全部開いたら勝ち）
+        if self.revealed_count == self.size * self.size - self.mines:
+            self.game_over(True)
+
+    # === ④ 旗の付け外し（新規：スマホで遊ぶために追加） ===============
+    def toggle_flag(self, r, c):
+        if self.over: return
+        if self.revealed[r][c]: return
+        cell = self.cells[r][c]
+        if self.flagged[r][c]:
+            self.flagged[r][c] = False
+            self.flag_count -= 1
+            cell.text = ""
+            cell.classList.remove("flag")
+        else:
+            self.flagged[r][c] = True
+            self.flag_count += 1
+            cell.text = "🚩"
+            cell.classList.add("flag")
+        self.update_counter()
+
+    # === ⑤ 終了処理：messagebox / root.destroy() の置き換え ===========
+    def game_over(self, won):
+        if self.over: return
+        self.over = True
+        for r in range(self.size):
+            for c in range(self.size):
+                if self.board[r][c] == -1:
+                    cell = self.cells[r][c]
+                    if won:
+                        cell.text = "🚩"
+                        cell.classList.add("flag")
+                    elif not self.flagged[r][c]:
+                        cell.text = "💣"
+                        cell.classList.add("open")
+        face = document["face"]
+        status = document["status"]
+        status.classList.remove("win", "lose")
+        if won:
+            face.text = "😎"
+            status.text = "クリア！ 顔を押してもう一度"
+            status.classList.add("win")
+        else:
+            face.text = "😵"
+            status.text = "ゲームオーバー 顔を押してもう一度"
+            status.classList.add("lose")
+
+    def update_counter(self):
+        document["counter"].text = str(self.mines - self.flag_count)
+
+    # --- 入力イベントの交通整理（タップ／長押しの判定） ----------------
+    def on_click(self, ev, r, c):
+        if self._touch_used:        # スマホのtouch由来の擬似clickは無視
+            self._touch_used = False
+            return
+        self.reveal(r, c)
+
+    def on_context(self, ev, r, c):
+        ev.preventDefault()
+        self.toggle_flag(r, c)
+
+    def on_touch_start(self, ev, r, c):
+        self._long_fired = False
+        self.cancel_press()
+        self._press_timer = timer.set_timeout(
+            (lambda r, c: lambda: self.long_press(r, c))(r, c), LONG_PRESS_MS)
+
+    def long_press(self, r, c):
+        self._long_fired = True
+        self.toggle_flag(r, c)
+
+    def on_touch_end(self, ev, r, c):
+        ev.preventDefault()         # touch後の擬似clickを抑止
+        self._touch_used = True
+        self.cancel_press()
+        if self._long_fired:        # 長押し済みなら旗だけで終了
+            self._long_fired = False
+            return
+        self.reveal(r, c)           # 短いタップ＝開く
+
+    def cancel_press(self):
+        if self._press_timer is not None:
+            timer.clear_timeout(self._press_timer)
+            self._press_timer = None
+
+
+# --- 起動とリスタート --------------------------------------------------
+game = None
+
+def start(ev=None):
+    global game
+    document["face"].text = "😀"
+    status = document["status"]
+    status.text = "タップで開く・長押しで旗"
+    status.classList.remove("win", "lose")
+    game = Minesweeper()
+
+document["face"].bind("click", start)
+start()
+</script>
+</body>
+</html>
